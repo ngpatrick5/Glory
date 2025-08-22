@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Echoes of the Serene</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+    <style>
+        body { margin: 0; padding: 0; display: flex; justify-content: center; align-items: center; height: 100vh; background-color: #1a1a1a; font-family: 'Garamond', 'Georgia', serif; color: white; }
+        canvas { display: block; box-shadow: 0 0 20px rgba(0,0,0,0.5); cursor: pointer; }
+    </style>
+</head>
+<body>
+    <script>
+        // --- Game Configuration & State Management ---
+        const canvasWidth = 800, canvasHeight = 600, squareSize = 50;
+        let gameState = 'title';
+        let currentMenuTab = 'play', currentChallengeLevelIndex = 0, currentLevelIndex = -1;
+        let playNowButton, menuTabs = {}, levelButtons = [], challengeTabButtons = [];
+        let grassBlades = [], windParticles = [], pollenParticles = [];
+        let fadeAlpha = 0;
+        let wallBufferLeft, wallBufferRight, floorBuffer, sereneBackgroundBuffer;
+        let levelsData = [];
+
+        // --- Post-Level & Challenge Tracking ---
+        let postLevelButtons = {}, autoReplayCheckbox;
+        let autoReplayEnabled = false;
+        let autoReplayCountdown = 5;
+        let autoReplayTimerId = null;
+        let levelResult = 'loss';
+        let levelStartTime, levelDuration, finalHealth, finalPrayer;
+        let lastRunCompletionStatus = [];
+        let completedChallengesCount;
+
+        // --- CORE GAME LOGIC CONTAINER ---
+        const game = { player: null, enemy: null, projectiles: [], Player: class {}, Enemy: class {}, Projectile: class {} };
+
+        function setup() {
+            createCanvas(canvasWidth, canvasHeight);
+            initializeLevels();
+            loadChallengesFromLocalStorage();
+            createTitleScreenUI();
+            createMenuUI();
+            createPostLevelUI();
+            
+            autoReplayEnabled = localStorage.getItem('autoReplayPref') === 'true';
+            autoReplayCheckbox.checked = autoReplayEnabled;
+
+            sereneBackgroundBuffer = createGraphics(canvasWidth, canvasHeight);
+            preRenderSereneBackground(sereneBackgroundBuffer);
+
+            const wallWidth = (canvasWidth - 3 * squareSize) / 2;
+            wallBufferLeft = createGraphics(wallWidth, canvasHeight);
+            wallBufferRight = createGraphics(wallWidth, canvasHeight);
+            floorBuffer = createGraphics(3 * squareSize, canvasHeight);
+            drawBrickPattern(wallBufferLeft); drawBrickPattern(wallBufferRight); drawFloorPattern(floorBuffer);
+            
+            for (let i = 0; i < 200; i++) grassBlades.push(new GrassBlade(random(width), height - 30 + random(30)));
+        }
+
+        function draw() {
+            switch (gameState) {
+                case 'title':
+                case 'menu':
+                    image(sereneBackgroundBuffer, 0, 0);
+                    updateAndDrawAnimations();
+                    if (gameState === 'title') drawTitleScreen();
+                    else drawMenuScreen();
+                    break;
+                case 'playing':
+                    runAndDrawGame();
+                    break;
+                case 'postLevel':
+                    runAndDrawGame();
+                    drawPostLevelScreen();
+                    break;
+            }
+            handleFade();
+        }
+
+        function keyPressed() { if (gameState === 'playing') handleGameInput(keyCode, true); }
+        function mousePressed() {
+            switch (gameState) {
+                case 'title': playNowButton.checkClick(mouseX, mouseY); break;
+                case 'menu': handleMenuInput(); break;
+                case 'postLevel': handlePostLevelInput(); break;
+            }
+        }
+        
+        // --- State-Based Logic & Drawing ---
+
+        function preRenderSereneBackground(buffer) {
+            buffer.noStroke();
+            let skyTop = color(120, 180, 255), skyBottom = color(220, 240, 255);
+            for (let y = 0; y < buffer.height; y++) {
+                buffer.stroke(lerpColor(skyTop, skyBottom, map(y, 0, buffer.height, 0, 1)));
+                buffer.line(0, y, buffer.width, y);
+            }
+            buffer.noStroke();
+            drawMountains(buffer, 300, color(200, 210, 225));
+            drawMountains(buffer, 350, color(140, 160, 190));
+            drawMountains(buffer, 400, color(160, 180, 210));
+            drawMountains(buffer, 450, color(180, 200, 230));
+            buffer.fill(100, 180, 90);
+            buffer.rect(0, buffer.height - 30, buffer.width, 30);
+        }
+        
+        function updateAndDrawAnimations() {
+            for (const blade of grassBlades) { blade.update(); blade.draw(); }
+            if (random(1) < 0.008) windParticles.push(new WhispyWind());
+            if (random(1) < 0.015) pollenParticles.push(new FloatingPollen());
+            for (let i = windParticles.length - 1; i >= 0; i--) { windParticles[i].update(); windParticles[i].draw(); if (windParticles[i].isDone()) windParticles.splice(i, 1); }
+            for (let i = pollenParticles.length - 1; i >= 0; i--) { pollenParticles[i].update(); pollenParticles[i].draw(); if (pollenParticles[i].isDone()) pollenParticles.splice(i, 1); }
+        }
+
+        function runAndDrawGame() {
+            noStroke();
+            drawDungeonBackground();
+            if (gameState === 'playing') {
+                game.player.update();
+                game.enemy.update();
+                for (let i = game.projectiles.length - 1; i >= 0; i--) {
+                    game.projectiles[i].update();
+                    if (game.projectiles[i].toRemove) game.projectiles.splice(i, 1);
+                }
+            }
+            game.player.draw();
+            game.enemy.draw();
+            for (const p of game.projectiles) p.draw();
+            drawInGameUI();
+        }
+        
+        function drawPostLevelScreen() {
+            push();
+            rectMode(CORNER);
+            fill(0, 0, 0, 150);
+            rect(0, 0, width, height);
+            
+            let panelW = 400, panelH = 450;
+            let panelX = width/2 - panelW/2, panelY = height/2 - panelH/2;
+            fill(40, 40, 50);
+            stroke(100);
+            rect(panelX, panelY, panelW, panelH, 10);
+
+            let lootY = panelY + 20;
+            fill(220);
+            textSize(24);
+            textAlign(CENTER, TOP);
+            text("Loot", panelX + panelW/2, lootY);
+            let lootBoxSize = 60;
+            for(let i=0; i<4; i++){
+                fill(20, 20, 30);
+                rect(panelX + 40 + i * (lootBoxSize + 10), lootY + 40, lootBoxSize, lootBoxSize, 5);
+            }
+
+            let challengesY = lootY + 140;
+            fill(220);
+            text("Challenges", panelX + panelW/2, challengesY);
+            
+            const challenges = levelsData[currentLevelIndex].challenges;
+            textAlign(LEFT, TOP);
+            for(let i=0; i<challenges.length; i++){
+                const challenge = challenges[i];
+                const wasCompletedThisRun = lastRunCompletionStatus[i];
+                if(wasCompletedThisRun) fill(100, 255, 100);
+                else fill(255, 100, 100);
+                
+                text(challenge.text, panelX + 40, challengesY + 40 + i * 30);
+                
+                if(wasCompletedThisRun) {
+                    stroke(100, 255, 100);
+                    strokeWeight(2);
+                    let textW = textWidth(challenge.text);
+                    line(panelX + 40, challengesY + 48 + i * 30, panelX + 40 + textW, challengesY + 48 + i * 30);
+                    noStroke();
+                }
+            }
+            
+            fill(200, 200, 100);
+            textSize(16);
+            textAlign(CENTER, TOP);
+            if (levelResult === 'win') {
+                text(`${completedChallengesCount * 33}% loot bonus`, panelX + panelW/2, challengesY + 140);
+            }
+
+            for(const key in postLevelButtons) postLevelButtons[key].draw();
+            autoReplayCheckbox.draw();
+            pop();
+        }
+
+        function handlePostLevelInput() {
+            stopAutoReplayTimer();
+            for(const key in postLevelButtons) postLevelButtons[key].checkClick(mouseX, mouseY);
+            autoReplayCheckbox.checkClick(mouseX, mouseY);
+        }
+
+        function evaluateChallenges() {
+            const challenges = levelsData[currentLevelIndex].challenges;
+            lastRunCompletionStatus = [];
+            completedChallengesCount = 0;
+            let challengesUpdated = false;
+            
+            for(const challenge of challenges) {
+                let isCompleteThisRun = false;
+                switch(challenge.id) {
+                    case 'TIME_15': isCompleteThisRun = levelDuration < 15; break;
+                    case 'NO_DAMAGE': isCompleteThisRun = finalHealth >= 100; break;
+                    case 'PRAYER_99': isCompleteThisRun = (finalPrayer / game.player.maxStamina) >= 0.99; break;
+                }
+                lastRunCompletionStatus.push(isCompleteThisRun);
+
+                if(isCompleteThisRun) {
+                    completedChallengesCount++;
+                    if (!challenge.completed) {
+                        challenge.completed = true;
+                        challengesUpdated = true;
+                    }
+                }
+            }
+            if (challengesUpdated) {
+                saveChallengesToLocalStorage();
+            }
+        }
+
+        function onLevelEnd(result) {
+            levelResult = result;
+            if (result === 'win') {
+                levelDuration = (millis() - levelStartTime) / 1000;
+                finalHealth = game.player.health;
+                finalPrayer = game.player.stamina;
+                evaluateChallenges();
+                if(autoReplayEnabled) startAutoReplayTimer();
+            } else {
+                lastRunCompletionStatus = [false, false, false];
+                completedChallengesCount = 0;
+            }
+            gameState = 'postLevel';
+        }
+
+        function resetGame() {
+            game.player = new game.Player();
+            game.enemy = new game.Enemy();
+            game.projectiles = [];
+            levelStartTime = millis();
+        }
+
+        function saveChallengesToLocalStorage() {
+            const savedData = {};
+            for(let i=0; i<levelsData.length; i++) {
+                savedData[i] = levelsData[i].challenges.map(c => c.completed);
+            }
+            localStorage.setItem('sereneChallenges', JSON.stringify(savedData));
+        }
+
+        function loadChallengesFromLocalStorage() {
+            const savedData = localStorage.getItem('sereneChallenges');
+            if (savedData) {
+                const parsedData = JSON.parse(savedData);
+                for (let i = 0; i < levelsData.length; i++) {
+                    if (parsedData[i]) {
+                        for (let j = 0; j < levelsData[i].challenges.length; j++) {
+                            if (parsedData[i][j]) {
+                                levelsData[i].challenges[j].completed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        // --- Full Class Definitions & Other Functions ---
+        
+        game.Player = class { constructor() { this.maxHealth = 100; this.health = this.maxHealth; this.maxStamina = 100; this.stamina = this.maxStamina; this.staminaRegenRate = 5; this.staminaDrainRate = 10; this.positionIndex = 1; this.xPositions = [canvasWidth/2 - squareSize, canvasWidth/2, canvasWidth/2 + squareSize]; this.y = canvasHeight - 120; this.size = squareSize * 0.8; this.activeShield = 'NONE'; } update() { this.x = this.xPositions[this.positionIndex]; if (this.activeShield !== 'NONE') { this.stamina -= this.staminaDrainRate / 60; if (this.stamina <= 0) { this.stamina = 0; this.activeShield = 'NONE'; } } else { this.stamina = min(this.maxStamina, this.stamina + this.staminaRegenRate / 60); } } takeDamage(amount) { this.health -= amount; if (this.health <= 0) { this.health = 0; onLevelEnd('loss'); } } draw() { if (this.activeShield !== 'NONE') { let sC; if (this.activeShield === 'RANGE') sC = color(34, 139, 34, 100); if (this.activeShield === 'MAGIC') sC = color(0, 100, 255, 100); if (this.activeShield === 'MELEE') sC = color(255, 50, 50, 100); fill(sC); stroke(red(sC), green(sC), blue(sC)); strokeWeight(4); ellipse(this.x, this.y, this.size + 20, this.size + 20); noStroke(); } textAlign(CENTER, CENTER); textSize(this.size); text('👨', this.x, this.y); } };
+        game.Enemy = class { constructor() { this.maxHealth = 100; this.health = this.maxHealth; this.x = canvasWidth / 2; this.y = squareSize * 1.5; this.size = squareSize; this.fireInterval = (4000 / 3) * 2; this.lastFired = millis(); } update() { if (millis() - this.lastFired > this.fireInterval) { this.fireProjectile(); this.lastFired = millis(); } } fireProjectile() { const nP = floor(random(2, 4)); let aC = [0, 1, 2]; let sC = [game.player.positionIndex]; aC.splice(game.player.positionIndex, 1); for (let i = 0; i < nP - 1; i++) { let rI = floor(random(aC.length)); sC.push(aC[rI]); aC.splice(rI, 1); } for (const cI of sC) { const tX = game.player.xPositions[cI]; const rT = random(['RANGE', 'MAGIC', 'MELEE']); game.projectiles.push(new game.Projectile(tX, this.y, rT)); } } takeDamage(amount) { this.health -= amount; if (this.health <= 0) { this.health = 0; onLevelEnd('win'); } } draw() { drawEnemySprite(this.x, this.y, this.size); const hBW = this.size, hBH = 10; const cHW = (this.health / this.maxHealth) * hBW; noStroke(); fill(50); rectMode(CORNER); rect(this.x - hBW / 2, this.y - this.size / 2 - 20, hBW, hBH); fill(255, 0, 0); rect(this.x - hBW / 2, this.y - this.size / 2 - 20, cHW, hBH); } };
+        game.Projectile = class { constructor(sX, sY, type) { this.x = sX; this.y = sY; this.type = type; this.size = squareSize * 0.8; this.speed = 4; this.isReflected = false; this.velocity = createVector(0, 1).mult(this.speed); } update() { this.y += this.velocity.y; this.x += this.velocity.x; this.checkCollisions(); } checkCollisions() { if (this.isReflected) { if (dist(this.x, this.y, game.enemy.x, game.enemy.y) < (this.size / 2 + game.enemy.size / 2)) { game.enemy.takeDamage(20); this.toRemove = true; } } else { if (dist(this.x, this.y, game.player.x, game.player.y) < (this.size / 2 + game.player.size / 2)) { if (game.player.activeShield === this.type) this.reflect(); else { game.player.takeDamage(20); this.toRemove = true; } } } } reflect() { this.isReflected = true; let dir = createVector(game.enemy.x - this.x, game.enemy.y - this.y); dir.normalize(); this.velocity = dir.mult(this.speed * 2); } draw() { push(); translate(this.x, this.y); rotate(this.velocity.heading() + HALF_PI); if (this.type === 'RANGE') drawArrow(0, 0, this.size); else if (this.type === 'MAGIC') drawSpell(0, 0, this.size); else if (this.type === 'MELEE') drawBattleaxe(0, 0, this.size); pop(); } };
+        class Button { constructor(x,y,w,h,text,onClick){this.x=x;this.y=y;this.w=w;this.h=h;this.text=text;this.onClick=onClick;this.enabled=true;this.highlighted=false;} draw(isActive=false){push();rectMode(CENTER);textAlign(CENTER,CENTER);textSize(18);let bC=this.enabled?color(255,250,230,150):color(100,100,100,100);let tC=this.enabled?color(50,40,30):color(200);let sC=color(255,250,230,200);if(this.highlighted||isActive)bC=color(240,220,180,200);if(this.isMouseOver()&&this.enabled)bC=lerpColor(bC,color(255),0.3);fill(bC);stroke(sC);strokeWeight(2);rect(this.x,this.y,this.w,this.h,10);noStroke();fill(tC);text(this.text,this.x,this.y);pop();} isMouseOver(){return mouseX>this.x-this.w/2&&mouseX<this.x+this.w/2&&mouseY>this.y-this.h/2&&mouseY<this.y+this.h/2;} checkClick(mx,my){if(this.enabled&&this.isMouseOver()){this.onClick();return true;}return false;}}
+        class Checkbox { constructor(x, y, label, onToggle) { this.x = x; this.y = y; this.label = label; this.onToggle = onToggle; this.size = 20; this.checked = false; this.countdownText = ""; } draw() { push(); textAlign(LEFT, CENTER); textSize(16); fill(220); text(this.label, this.x + this.size, this.y); if(this.countdownText) text(this.countdownText, this.x + textWidth(this.label) + 25, this.y); stroke(220); strokeWeight(2); fill(this.checked ? 150 : 50); rectMode(CORNER); rect(this.x - this.size/2, this.y - this.size/2, this.size, this.size, 3); pop(); } isMouseOver() { const labelWidth = textWidth(this.label); return mouseX > this.x - this.size / 2 && mouseX < this.x + this.size * 2 + labelWidth && mouseY > this.y - this.size / 2 && mouseY < this.y + this.size / 2; } checkClick() { if (this.isMouseOver()) { this.checked = !this.checked; this.onToggle(this.checked); } } }
+        class GrassBlade { constructor(x,y){this.x=x;this.y=y;this.height=random(15,30);this.sway=random(0.1,0.3);this.swaySpeed=random(0.002,0.005);this.color=color(random(80,120),random(160,200),random(70,110));this.hasFlower=random(1)<0.05;} update(){} draw(){let a=sin(millis()*this.swaySpeed+this.x)*this.sway;stroke(this.color);strokeWeight(random(1,3));line(this.x,this.y,this.x+a*this.height,this.y-this.height);if(this.hasFlower){noStroke();fill(random(200,255),random(100,150),random(100,150));ellipse(this.x+a*this.height,this.y-this.height,5,5);}}}
+        class WhispyWind { constructor() { this.x = random(-100, 0); this.y = random(100, height - 150); this.vx = random(0.2, 0.5); this.length = random(20, 40); this.alpha = random(50, 100); } update() { this.x += this.vx; this.y += sin(this.x * 0.02) * 0.1; this.alpha -= 0.25; } draw() { stroke(255, 255, 255, this.alpha); strokeWeight(0.75); line(this.x, this.y, this.x + this.length, this.y); } isDone() { return this.alpha <= 0 || this.x > width; } }
+        class FloatingPollen { constructor() { this.x = random(width); this.y = random(height); this.size = random(2, 4); this.alpha = 0; this.maxAlpha = random(100, 200); this.life = 0; this.maxLife = random(200, 400); this.xOff = random(1000); this.yOff = random(2000, 3000); } update() { this.x += map(noise(this.xOff), 0, 1, -0.2, 0.2); this.y += map(noise(this.yOff), 0, 1, -0.2, 0.2); this.xOff += 0.005; this.yOff += 0.005; this.life++; if (this.life < this.maxLife / 2) { this.alpha = map(this.life, 0, this.maxLife / 2, 0, this.maxAlpha); } else { this.alpha = map(this.life, this.maxLife / 2, this.maxLife, this.maxAlpha, 0); } } draw() { noStroke(); fill(255, 255, 230, this.alpha); ellipse(this.x, this.y, this.size, this.size); } isDone() { return this.life >= this.maxLife; } }
+        function drawTitleScreen() { textAlign(CENTER, CENTER); textFont('Garamond'); textSize(72); fill(255, 255, 255, 220); drawingContext.shadowBlur = 15; drawingContext.shadowColor = 'rgba(0,0,0,0.5)'; text("Echoes of the Serene", width / 2, height / 2 - 50); drawingContext.shadowBlur = 0; playNowButton.draw(); }
+        function drawMenuScreen() { for (const k in menuTabs) menuTabs[k].draw(k === currentMenuTab); switch (currentMenuTab) { case 'play': drawPlayTab(); break; case 'meditate': drawPlaceholderTab("Meditations coming soon - AFK content"); break; case 'challenges': drawChallengesTab(); break; case 'collection': drawPlaceholderTab("See what items you've collected here"); break; } }
+        function handleMenuInput() { let tC = false; for (const k in menuTabs) if (menuTabs[k].checkClick(mouseX, mouseY)) { tC = true; break; } if (tC) return; if (currentMenuTab === 'play') for (const b of levelButtons) b.checkClick(mouseX, mouseY); else if (currentMenuTab === 'challenges') for (const b of challengeTabButtons) b.checkClick(mouseX, mouseY); }
+        function handleGameInput(k, iKD) { if (!iKD) return; const p = game.player; if (k === LEFT_ARROW) p.positionIndex = max(0, p.positionIndex - 1); else if (k === RIGHT_ARROW) p.positionIndex = min(2, p.positionIndex + 1); else if (k === 49) p.activeShield = (p.activeShield === 'RANGE') ? 'NONE' : 'RANGE'; else if (k === 50) p.activeShield = (p.activeShield === 'MAGIC') ? 'NONE' : 'MAGIC'; else if (k === 51) p.activeShield = (p.activeShield === 'MELEE') ? 'NONE' : 'MELEE'; else if (k === ESCAPE) { onLevelEnd('loss'); } }
+        function drawPlayTab() { fill(255, 255, 255, 200); textSize(32); text("Book of the Doe", width / 2, 120); for (const b of levelButtons) b.draw(); }
+        function drawChallengesTab() { for (const b of challengeTabButtons) b.draw(b.id === currentChallengeLevelIndex); const sL = levelsData[currentChallengeLevelIndex]; fill(255, 255, 255, 220); textSize(24); textAlign(CENTER, CENTER); text(sL.name, width/2 + 80, 150); textSize(18); textAlign(LEFT, CENTER); for(let i=0; i<sL.challenges.length; i++){ const c = sL.challenges[i]; if(c.completed) fill(100, 255, 100); else fill(255, 100, 100); text(c.text, width/2, 220 + i * 40); if(c.completed){ stroke(100,255,100); strokeWeight(2); line(width/2, 228 + i * 40, width/2 + textWidth(c.text), 228 + i*40); noStroke();}} }
+        function drawPlaceholderTab(m) { fill(255, 255, 255, 200); textAlign(CENTER, CENTER); textSize(24); text(m, width / 2, height / 2); }
+        function createTitleScreenUI() { playNowButton = new Button(width / 2, height / 2 + 50, 200, 60, "Play Now", () => { startFade(() => { gameState = 'menu'; }); }); }
+        function createMenuUI() { const tW = 150, tY = 50; menuTabs['play'] = new Button(width/2 - tW*1.5 - 15, tY, tW, 40, "Play", ()=>{ currentMenuTab = 'play'; }); menuTabs['meditate'] = new Button(width/2 - tW*0.5 - 5, tY, tW, 40, "Meditate", ()=>{ currentMenuTab = 'meditate'; }); menuTabs['challenges'] = new Button(width/2 + tW*0.5 + 5, tY, tW, 40, "Challenges", ()=>{ currentMenuTab = 'challenges'; }); menuTabs['collection'] = new Button(width/2 + tW*1.5 + 15, tY, tW, 40, "Collection Log", ()=>{ currentMenuTab = 'collection'; }); const gS = 4, bS = 80, s = 20; const sX = width/2 - (gS*bS + (gS-1)*s)/2 + bS/2; const sY = 200; for (let r=0; r<gS; r++) { for (let c=0; c<gS; c++) { const i = r*gS + c; const l = levelsData[i]; let b = new Button(sX + c*(bS+s), sY + r*(bS+s), bS, bS, `${i+1}`, () => { if (!l.locked) { currentLevelIndex = i; resetGame(); startFade(() => { gameState = 'playing'; }); } }); b.enabled = !l.locked; b.highlighted = i === 0; levelButtons.push(b); } } for (let i = 0; i < levelsData.length; i++) { let b = new Button(120, 150 + i * 35, 200, 30, levelsData[i].name, () => { currentChallengeLevelIndex = i; }); b.id = i; challengeTabButtons.push(b); } }
+        function createPostLevelUI(){let pMX=width/2;let bY=height/2+110;postLevelButtons['menu']=new Button(pMX-110,bY,100,40,"Menu",()=>{stopAutoReplayTimer();startFade(()=>{gameState='menu';currentMenuTab='play';});});postLevelButtons['replay']=new Button(pMX,bY,100,40,"Replay",()=>{stopAutoReplayTimer();startFade(()=>{resetGame();gameState='playing';});});postLevelButtons['next']=new Button(pMX+110,bY,100,40,"Next Level",()=>{});postLevelButtons['next'].enabled=false;autoReplayCheckbox=new Checkbox(pMX-80,bY+60,"Auto-replay this level",(isChecked)=>{autoReplayEnabled=isChecked;localStorage.setItem('autoReplayPref',isChecked);if(isChecked&&levelResult==='win')startAutoReplayTimer();else stopAutoReplayTimer();});}
+        function drawDungeonBackground(){const wW=(canvasWidth-3*squareSize)/2;image(floorBuffer,wW,0);image(wallBufferLeft,0,0);image(wallBufferRight,canvasWidth-wW,0);}
+        function drawBrickPattern(b){b.background(40);for(let y=0;y<b.height;y+=15)for(let x=0;x<b.width;x+=30){b.fill(60+random(-10,10));b.noStroke();let o=(y/15)%2===0?0:-15;b.rect(x+o,y,28,13);}}
+        function drawFloorPattern(b){b.background(50);for(let y=0;y<b.height;y+=squareSize)for(let x=0;x<b.width;x+=squareSize){b.fill(80+random(-15,15));b.stroke(60);b.strokeWeight(1);b.rect(x,y,squareSize,squareSize);}}
+        function drawInGameUI(){const p=game.player;const pnlH=100;fill(20,20,20,200);stroke(80);strokeWeight(2);rectMode(CORNER);rect(0,height-pnlH,width,pnlH);noStroke();const uiY=height-pnlH/2;drawStatOrb(70,uiY,p.health,p.maxHealth,color(255,0,0));fill(255);textAlign(CENTER,CENTER);textSize(14);text("Health",70,uiY-35);drawStatOrb(width-70,uiY,p.stamina,p.maxStamina,color(70,200,200));fill(255);text("Prayer Points",width-70,uiY-35);drawInGameShieldGrid(uiY);}
+        function drawInGameShieldGrid(gY){const bS=40,s=10;const tW=3*bS+2*s;const sX=width/2-tW/2+bS/2;const sE=['🏹','🧙','⚔️'],sT=['RANGE','MAGIC','MELEE'];for(let i=0;i<3;i++){let x=sX+i*(bS+s);strokeWeight(2);if(game.player.activeShield===sT[i]){stroke(255,255,0);fill(100,100,0,150);}else{stroke(150);fill(50,50,50,150);}rectMode(CENTER);rect(x,gY,bS,bS,5);noStroke();fill(255);textSize(24);textAlign(CENTER,CENTER);text(sE[i],x,gY);}}
+        function drawStatOrb(x,y,c,m,co){let a=map(c,0,m,0,TWO_PI);noFill();strokeWeight(10);stroke(0,150);ellipse(x,y,50,50);stroke(co);arc(x,y,50,50,-HALF_PI,-HALF_PI+a);noStroke();}
+        function drawEnemySprite(x,y,s){noStroke();fill(180,0,0);ellipse(x,y,s,s);fill(0);triangle(x-s*0.3,y-s*0.4,x-s*0.2,y-s*0.6,x-s*0.1,y-s*0.4);triangle(x+s*0.3,y-s*0.4,x+s*0.2,y-s*0.6,x+s*0.1,y-s*0.4);fill(255,255,0);ellipse(x-s*0.15,y-s*0.1,5,5);ellipse(x+s*0.15,y-s*0.1,5,5);}
+        function drawArrow(x,y,s){stroke(139,69,19);strokeWeight(3);line(x,y+s*0.4,x,y-s*0.4);noStroke();fill(34,139,34);triangle(x,y+s/2,x-5,y+s/2-10,x+5,y+s/2-10);}
+        function drawSpell(x,y,s){noStroke();for(let i=0;i<5;i++){fill(random(50,100),random(100,150),255,random(100,200));ellipse(x+random(-s/4,s/4),y+random(-s/4,s/4),s/2);}fill(200,220,255);ellipse(x,y,s/3);}
+        function drawBattleaxe(x,y,s){noStroke();fill(139,69,19);rectMode(CENTER);rect(x,y,4,s);fill(255,50,50);beginShape();vertex(x-2,y-s*0.3);vertex(x-s*0.4,y-s*0.4);vertex(x-s*0.4,y+s*0.4);vertex(x-2,y+s*0.3);endShape(CLOSE);beginShape();vertex(x+2,y-s*0.3);vertex(x+s*0.4,y-s*0.4);vertex(x+s*0.4,y+s*0.4);vertex(x+2,y+s*0.3);endShape(CLOSE);}
+        function drawMountains(buffer, bY, mC){buffer.fill(mC);buffer.noStroke();buffer.beginShape();buffer.vertex(0,buffer.height);buffer.vertex(0,bY);let xO=random(1000);for(let x=0;x<buffer.width;x+=20){let y=bY-map(noise(xO),0,1,-50,50);buffer.vertex(x,y);xO+=0.05;}buffer.vertex(buffer.width,bY);buffer.vertex(buffer.width,buffer.height);buffer.endShape(CLOSE);}
+        function startFade(onComplete){fadeAlpha=255;setTimeout(onComplete,250);}
+        function handleFade(){if(fadeAlpha>0){fill(0,fadeAlpha);rect(0,0,width,height);fadeAlpha-=15;}}
+        function initializeLevels() { for(let i=0;i<16;i++){let data={name:`Level ${i+1}`,locked:i!==0,challenges:[]};if(i===0){data.challenges=[{id:'TIME_15',text:'Complete in under 15s',completed:false},{id:'NO_DAMAGE',text:'Do not lose any health',completed:false},{id:'PRAYER_99',text:'End with 99%+ prayer',completed:false}];}else{data.challenges=[{id:'P1',text:'Placeholder',completed:false},{id:'P2',text:'Placeholder',completed:false},{id:'P3',text:'Placeholder',completed:false}];}levelsData.push(data);}}
+        function startAutoReplayTimer(){stopAutoReplayTimer();autoReplayCountdown=5;autoReplayCheckbox.countdownText=`(${autoReplayCountdown})`;autoReplayTimerId=setInterval(()=>{autoReplayCountdown--;autoReplayCheckbox.countdownText=`(${autoReplayCountdown})`;if(autoReplayCountdown<=0){stopAutoReplayTimer();startFade(()=>{resetGame();gameState='playing';});}},1000);}
+        function stopAutoReplayTimer(){if(autoReplayTimerId){clearInterval(autoReplayTimerId);autoReplayTimerId=null;}autoReplayCheckbox.countdownText="";}
+    </script>
+</body>
+</html>
